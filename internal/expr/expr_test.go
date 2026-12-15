@@ -916,3 +916,35 @@ func TestEvalCallsStoreFunctionNamedAsExprBuiltinAddedAfterV1_17(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalBuildsStringsOverExprDefaultMemoryBudget(t *testing.T) {
+	big := strings.Repeat("x", 600_000)
+	store := exprtrace.EvalEnv{
+		"big":   big,
+		"items": []any{map[string]any{"name": big}, map[string]any{"name": big}},
+	}
+	tests := []string{
+		"len(big + big) == 1200000",
+		"len(toJSON(items)) > 1000000",
+		`len(replace(big, "x", "yy")) == 1200000`,
+		"len(string(items)) > 1000000",
+	}
+	for _, e := range tests {
+		t.Run(e, func(t *testing.T) {
+			got, err := Eval(e, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != true {
+				t.Errorf("got %v, want true", got)
+			}
+			tr, err := EvalWithTrace(e, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tr.OutputAsBool() {
+				t.Error("EvalWithTrace: got false, want true")
+			}
+		})
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/expr-lang/expr/file"
 	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/parser/lexer"
+	"github.com/expr-lang/expr/vm"
 	"github.com/goccy/go-yaml"
 	"github.com/k1LoW/expand"
 	"github.com/k1LoW/runn/internal/builtin"
@@ -64,7 +65,7 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
 	env := tracer.InstallTracerFunctions(store)
-	out, err := expr.Run(program, env)
+	out, err := runProgram(program, env)
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
@@ -107,7 +108,18 @@ func evalExpr(e string, env any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return expr.Run(program, env)
+	return runProgram(program, env)
+}
+
+// runProgram runs program without a memory budget.
+// WHY not expr.Run. Since expr v1.18 the default budget (conf.DefaultMemoryBudget, 1e6) also counts the strings that
+// toJSON, string, replace, + and other operations build, so an expression over a large response body failed with
+// "memory budget exceeded", while expr v1.17 counted no strings.
+// WHY not a larger finite budget. The budget cannot count strings apart from the allocations expr v1.17 counted,
+// and any limit could still reject an expression over a response that runn handled before.
+func runProgram(program *vm.Program, env any) (any, error) {
+	v := vm.VM{MemoryBudget: math.MaxUint}
+	return v.Run(program, env)
 }
 
 // EvalAny evaluate any type. but, EvalAny do not evaluate map key.

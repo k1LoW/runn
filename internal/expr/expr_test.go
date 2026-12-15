@@ -814,3 +814,54 @@ func TestEvalExpand(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalCallsStoreFunctionShadowingExprBuiltin(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"merge": builtin.Merge,
+		"a":     map[string]any{"a": 1, "b": 2},
+		"b":     map[string]any{"b": 3, "c": 4},
+	}
+	want := map[string]any{"a": 1, "b": 3, "c": 4}
+	// EvalExpand decodes its output as YAML, which reads integers as uint64.
+	wantExpanded := map[string]any{"a": uint64(1), "b": uint64(3), "c": uint64(4)}
+
+	t.Run("Eval", func(t *testing.T) {
+		got, err := Eval("merge(a, b)", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalWithTrace", func(t *testing.T) {
+		got, err := EvalWithTrace("merge(a, b)", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got.Output); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalExpand single value", func(t *testing.T) {
+		got, err := EvalExpand("{{ merge(a, b) }}", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(wantExpanded, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalExpand map", func(t *testing.T) {
+		got, err := EvalExpand(map[string]any{"headers": "{{ merge(a, b) }}"}, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(map[string]any{"headers": wantExpanded}, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+}

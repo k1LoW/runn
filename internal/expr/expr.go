@@ -10,7 +10,10 @@ import (
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/compiler"
+	"github.com/expr-lang/expr/conf"
 	"github.com/expr-lang/expr/file"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/parser/lexer"
 	"github.com/goccy/go-yaml"
 	"github.com/k1LoW/expand"
@@ -31,6 +34,21 @@ var baseTreePrinterOptions = []exprtrace.TreePrinterOption{
 
 var evalMu sync.Mutex //FIXME: remove global mutex
 
+// shadowedBuiltins are expr built-in functions that runn also defines as built-in functions of its own.
+// runn compiles expressions without expr.Env, so expr resolves these names to its own built-ins
+// instead of the functions in the store unless they are disabled.
+var shadowedBuiltins = []string{
+	"merge", // expr v1.18.0 added merge() returning map[any]any, which runn's merge() never returns.
+}
+
+func compileOptions() []expr.Option {
+	opts := make([]expr.Option, 0, len(shadowedBuiltins))
+	for _, name := range shadowedBuiltins {
+		opts = append(opts, expr.DisableBuiltin(name))
+	}
+	return opts
+}
+
 func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, error) {
 	e = trimDeprecatedComment(e)
 	var result *exprtrace.EvalResult
@@ -38,7 +56,7 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 	trace := exprtrace.NewStore()
 	tracer := exprtrace.NewTracer(trace, store)
 	evalMu.Lock()
-	program, err := expr.Compile(e, tracer.Patches()...)
+	program, err := expr.Compile(e, append(compileOptions(), tracer.Patches()...)...)
 	evalMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
@@ -64,11 +82,29 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 }
 
 func Eval(e string, store exprtrace.EvalEnv) (any, error) {
-	v, err := expr.Eval(trimDeprecatedComment(e), store)
+	v, err := evalExpr(trimDeprecatedComment(e), store)
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
 	return v, nil
+}
+
+// evalExpr evaluates e as expr.Eval does, but with shadowedBuiltins disabled.
+// WHY not expr.Eval. It offers no way to disable a built-in.
+func evalExpr(e string, env any) (any, error) {
+	cfg := conf.CreateNew()
+	for _, name := range shadowedBuiltins {
+		cfg.Disabled[name] = true
+	}
+	tree, err := parser.ParseWithConfig(e, cfg)
+	if err != nil {
+		return nil, err
+	}
+	program, err := compiler.Compile(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	return expr.Run(program, env)
 }
 
 // EvalAny evaluate any type. but, EvalAny do not evaluate map key.
@@ -152,7 +188,7 @@ func EvalExpand(in any, store exprtrace.EvalEnv) (any, error) {
 		}
 		if !strings.Contains(s, ":") {
 			// Single value
-			repFn := expand.ExprRepFn(delimStart, delimEnd, store)
+			repFn := exprRepFn(delimStart, delimEnd, store)
 			e, err := repFn(s)
 			if err != nil {
 				return nil, err
@@ -169,12 +205,12 @@ func EvalExpand(in any, store exprtrace.EvalEnv) (any, error) {
 			return out, nil
 		}
 	}
-	// Expand using expand.ExprRepFn
+	// Expand using exprRepFn
 	b, err := yaml.Marshal(in)
 	if err != nil {
 		return nil, err
 	}
-	e, err := expand.ReplaceYAML(string(b), expand.ExprRepFn(delimStart, delimEnd, store), expand.ReplaceMapKey())
+	e, err := expand.ReplaceYAML(string(b), exprRepFn(delimStart, delimEnd, store), expand.ReplaceMapKey())
 	if err != nil {
 		return nil, err
 	}

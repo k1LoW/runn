@@ -634,7 +634,8 @@ func TestNewDBRunnerAcceptsInMemoryDSN(t *testing.T) {
 	}
 }
 
-func TestNormalizeDSNResolvesRegisteredDriver(t *testing.T) {
+func TestResolveDSNResolvesRegisteredDriver(t *testing.T) {
+	sockDir := t.TempDir()
 	tests := []string{
 		"postgres://dbuser:dbpass@hostname:5432/dbname",
 		"postgres://dbuser:dbpass@hostname:5432/dbname?sslmode=disable",
@@ -643,7 +644,11 @@ func TestNormalizeDSNResolvesRegisteredDriver(t *testing.T) {
 		"pg://dbuser:dbpass@hostname:5432/dbname",
 		"pgsql://dbuser:dbpass@hostname:5432/dbname",
 		"postgresql://dbuser:dbpass@hostname:5432/dbname",
+		sockDir,
+		sockDir + "/dbname",
+		"file:" + sockDir + "/dbname",
 		"cockroachdb://dbuser@hostname/dbname",
+		"cockroachdb:dbuser@hostname/dbname",
 		"cockroach://dbuser@hostname:26257/dbname",
 		"cr://dbuser@hostname/dbname",
 		"crdb://dbuser@hostname/dbname",
@@ -664,18 +669,19 @@ func TestNormalizeDSNResolvesRegisteredDriver(t *testing.T) {
 	for _, dsn := range tests {
 		t.Run(dsn, func(t *testing.T) {
 			t.Parallel()
-			u, err := dburl.Parse(normalizeDSN(dsn))
+			driver, _, err := resolveDSN(dsn)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(drivers, u.Driver) {
-				t.Errorf("driver %q resolved from %q is not registered: %v", u.Driver, dsn, drivers)
+			if !slices.Contains(drivers, driver) {
+				t.Errorf("driver %q resolved from %q is not registered: %v", driver, dsn, drivers)
 			}
 		})
 	}
 }
 
-func TestNormalizeDSNKeepsPostgresFamilyDefaults(t *testing.T) {
+func TestResolveDSNOpensPostgresFamilyWithPq(t *testing.T) {
+	sockDir := t.TempDir()
 	tests := []struct {
 		dsn  string
 		want string
@@ -684,32 +690,83 @@ func TestNormalizeDSNKeepsPostgresFamilyDefaults(t *testing.T) {
 			"postgres://dbuser:dbpass@hostname:5432/dbname?sslmode=disable",
 			"dbname=dbname host=hostname password=dbpass port=5432 sslmode=disable user=dbuser",
 		},
+		{sockDir, "host=" + sockDir},
+		{sockDir + "/dbname", "dbname=dbname host=" + sockDir},
+		{"file:" + sockDir + "/dbname", "dbname=dbname host=" + sockDir},
 		{
 			"cockroachdb://dbuser@hostname/dbname",
-			"dbname=dbname host=hostname port=26257 sslmode=disable user=dbuser",
+			"postgres://dbuser@hostname:26257/dbname?sslmode=disable",
 		},
 		{
 			"cockroachdb://dbuser@hostname:26000/dbname?sslmode=require",
-			"dbname=dbname host=hostname port=26000 sslmode=require user=dbuser",
+			"postgres://dbuser@hostname:26000/dbname?sslmode=require",
+		},
+		{
+			"cockroachdb:dbuser@hostname/dbname",
+			"postgres://dbuser@hostname:26257/dbname?sslmode=disable",
+		},
+		{
+			"crdb:dbuser@hostname/dbname",
+			"postgres://dbuser@hostname:26257/dbname?sslmode=disable",
+		},
+		{
+			"cockroachdb:hostname",
+			"postgres://hostname:26257/?sslmode=disable",
+		},
+		{
+			"cockroachdb://dbuser@hostname:26257,host2:26257/dbname",
+			"postgres://dbuser@hostname:26257,host2:26257/dbname?sslmode=disable",
+		},
+		{
+			"cockroachdb://hostname/dbname?options=-c+a%3D1&options=-c+b%3D2&user=u",
+			"postgres://hostname:26257/dbname?options=-c+a%3D1+-c+b%3D2&sslmode=disable&user=u",
+		},
+		{
+			"cockroachdb://hostname/dbname?host=otherhost&user=u",
+			"postgres://hostname:26257/dbname?host=otherhost&sslmode=disable&user=u",
+		},
+		{
+			"cockroachdb://dbuser@[::1]/dbname",
+			"postgres://dbuser@[::1]:26257/dbname?sslmode=disable",
 		},
 		{
 			"redshift://dbuser@hostname/dbname",
-			"dbname=dbname host=hostname port=5439 user=dbuser",
+			"postgres://dbuser@hostname:5439/dbname",
+		},
+		{
+			"redshift:dbuser@hostname/dbname",
+			"postgres://dbuser@hostname:5439/dbname",
+		},
+		{
+			"rs:dbuser@hostname/dbname",
+			"postgres://dbuser@hostname:5439/dbname",
+		},
+		{
+			"redshift://dbuser@hostname:5439,host2:5439/dbname",
+			"postgres://dbuser@hostname:5439,host2:5439/dbname",
+		},
+		{
+			"redshift://hostname/dbname?options=-c+a%3D1&options=-c+b%3D2&user=u",
+			"postgres://hostname:5439/dbname?options=-c+a%3D1+-c+b%3D2&user=u",
+		},
+		{
+			"redshift://dbuser@hostname/dbname?user=q",
+			"postgres://dbuser@hostname:5439/dbname?user=q",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.dsn, func(t *testing.T) {
 			t.Parallel()
-			u, err := dburl.Parse(normalizeDSN(tt.dsn))
+			driver, src, err := resolveDSN(tt.dsn)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if u.Driver != "postgres" {
-				t.Errorf("got driver %q, want %q", u.Driver, "postgres")
+			if driver != "postgres" {
+				t.Errorf("got driver %q, want %q", driver, "postgres")
 			}
-			if u.DSN != tt.want {
-				t.Errorf("got %q, want %q", u.DSN, tt.want)
+			if src != tt.want {
+				t.Errorf("got %q, want %q", src, tt.want)
 			}
 		})
 	}
@@ -719,13 +776,26 @@ func TestNewDBRunnerAcceptsSpannerDSN(t *testing.T) {
 	tests := []string{
 		"spanner://test-project/test-instance/test-database",
 		"sp://test-project/test-instance/test-database",
+		"SPANNER://test-project/test-instance/test-database",
+		"Sp://test-project/test-instance/test-database",
+		"spanner:test-project/test-instance/test-database",
+		"sp:test-project/test-instance/test-database",
+		"spanner://test-project/test-instance/test-database/",
 	}
 
 	for _, dsn := range tests {
 		t.Run(dsn, func(t *testing.T) {
 			t.Parallel()
 			if _, err := newDBRunner("db", dsn); err != nil {
-				t.Error(err)
+				t.Fatal(err)
+			}
+			driver, src, err := resolveDSN(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const want = "projects/test-project/instances/test-instance/databases/test-database"
+			if driver != "spanner" || src != want {
+				t.Errorf("got (%q, %q), want (%q, %q)", driver, src, "spanner", want)
 			}
 		})
 	}

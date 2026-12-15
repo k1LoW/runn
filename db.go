@@ -65,8 +65,7 @@ type DBResponse struct {
 }
 
 func newDBRunner(name, dsn string) (*dbRunner, error) {
-	_, err := dburl.Parse(normalizeDSN(dsn))
-	if err != nil {
+	if _, _, err := resolveDSN(dsn); err != nil {
 		return nil, err
 	}
 	return &dbRunner{
@@ -92,76 +91,132 @@ func normalizeDSN(dsn string) string {
 		dsn = dsnRep.Replace(dsn)
 	}
 	dsn = memoryDSNRe.ReplaceAllString(dsn, "$1::memory:")
-	dsn = rewritePostgresFamilyDSN(dsn)
-	return spannerDSNRe.ReplaceAllString(dsn, "$1:///$2")
+	dsn = rewritePostgresScheme(dsn)
+	return normalizeSpannerDSN(dsn)
+}
+
+// resolveDSN returns the driver name and the data source name that runn passes to sql.Open for dsn.
+func resolveDSN(dsn string) (string, string, error) {
+	u, err := dburl.Parse(normalizeDSN(dsn))
+	if err != nil {
+		return "", "", err
+	}
+	switch u.SchemeName {
+	case "postgres":
+		// WHY: normalizeDSN cannot see this case, because dburl resolves a socket directory path or a file: DSN
+		// to its postgres scheme internally after reading the file system.
+		src, _, err := dburl.GenPostgres(u)
+		if err != nil {
+			return "", "", err
+		}
+		return pqDriver, src, nil
+	case "cockroachdb", "redshift":
+		return pqDriver, genPostgresWireURL(postgresWireDefaults[u.SchemeName], &u.URL), nil
+	}
+	return u.Driver, u.DSN, nil
 }
 
 // leadingSchemeRe captures the leading scheme and its optional +transport suffix.
 var leadingSchemeRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9.\-]*)(\+[a-zA-Z0-9]+)?:`)
 
-// postgresFamilyDefaults lists the schemes runn opens with lib/pq, keyed by lowercased scheme.
-// A non nil value holds the defaults that dburl v0.25.3 filled in for products speaking the PostgreSQL wire protocol.
+// postgresSchemes lists the schemes that runn opens with lib/pq through dburl's pq scheme.
 // WHY: since dburl v0.43.0 these schemes resolve to the pgx driver, which runn does not register.
 // WHY not dburl.Register or dburl.Unregister. Its scheme registry is global and shared with every user of runn as a library.
-var postgresFamilyDefaults = func() map[string]*url.URL {
-	cockroachdb := &url.URL{Host: "localhost:26257", RawQuery: "sslmode=disable"}
-	redshift := &url.URL{Host: "localhost:5439"}
-	return map[string]*url.URL{
-		"postgres":    nil,
-		"postgresql":  nil,
-		"pg":          nil,
-		"pgsql":       nil,
-		"cockroachdb": cockroachdb,
-		"cockroach":   cockroachdb,
-		"cr":          cockroachdb,
-		"crdb":        cockroachdb,
-		"cdb":         cockroachdb,
-		"redshift":    redshift,
-		"rs":          redshift,
-	}
-}()
+var postgresSchemes = []string{"postgres", "postgresql", "pg", "pgsql"}
 
-// pqScheme is the dburl scheme that resolves to the lib/pq driver ("postgres").
-const pqScheme = "pq"
+const (
+	pqScheme = "pq"
+	pqDriver = "postgres"
+)
 
-func rewritePostgresFamilyDSN(dsn string) string {
+func rewritePostgresScheme(dsn string) string {
 	m := leadingSchemeRe.FindStringSubmatch(dsn)
-	if len(m) == 0 {
+	if len(m) == 0 || !slices.Contains(postgresSchemes, strings.ToLower(m[1])) {
 		return dsn
 	}
-	defaults, ok := postgresFamilyDefaults[strings.ToLower(m[1])]
-	if !ok {
-		return dsn
-	}
-	rewritten := pqScheme + m[2] + dsn[len(m[1])+len(m[2]):]
-	if defaults == nil {
-		return rewritten
-	}
-	u, err := url.Parse(rewritten)
-	if err != nil || u.Opaque != "" {
-		return rewritten
-	}
-	host, port := u.Hostname(), u.Port()
-	if host == "" {
-		host = defaults.Hostname()
-	}
-	if port == "" {
-		port = defaults.Port()
-	}
-	u.Host = net.JoinHostPort(host, port)
-	q := u.Query()
-	for k, v := range defaults.Query() {
-		if !q.Has(k) {
-			q[k] = v
-		}
-	}
-	u.RawQuery = q.Encode()
-	return u.String()
+	return pqScheme + dsn[len(m[1]):]
 }
 
-// WHY: dburl v0.43.0 reads spanner://host:port/project/instance/database, so runn's spanner://project/instance/database
-// fails with "missing path". An empty authority makes dburl read every segment as the path.
-var spannerDSNRe = regexp.MustCompile(`^(spanner|sp)://([^/])`)
+// postgresWireDefaults holds the URLs that dburl v0.25.3 merged into DSNs of products speaking the PostgreSQL
+// wire protocol before handing them to lib/pq, keyed by dburl scheme name.
+// WHY not rewrite them to pq like postgresSchemes. dburl's pq generator writes the keyword/value form, which
+// splits a multi host list at the last colon, joins repeated query values with a comma instead of a space and
+// lets the URL win over a query key that names the same parameter, all unlike the URL v1.11.1 passed to lib/pq.
+var postgresWireDefaults = map[string]*url.URL{
+	"cockroachdb": {Scheme: "postgres", Host: "localhost:26257", Path: "/", RawQuery: "sslmode=disable"},
+	"redshift":    {Scheme: "postgres", Host: "localhost:5439", Path: "/"},
+}
+
+// genPostgresWireURL merges u into the defaults z as dburl v0.25.3 GenFromURL did.
+func genPostgresWireURL(z, u *url.URL) string {
+	user := z.User
+	if u.User != nil {
+		user = u.User
+	}
+	host, port := z.Hostname(), z.Port()
+	if h := u.Hostname(); h != "" {
+		host = h
+	}
+	if p := u.Port(); p != "" {
+		port = p
+	}
+	// WHY: GenFromURL dropped the brackets of an IPv6 literal, which left a URL whose port cannot be told apart.
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	upath, rawPath := z.Path, z.RawPath
+	if u.Path != "" {
+		upath = u.Path
+	}
+	if u.RawPath != "" {
+		rawPath = u.RawPath
+	}
+	q := z.Query()
+	for k, v := range u.Query() {
+		q.Set(k, strings.Join(v, " "))
+	}
+	fragment := z.Fragment
+	if u.Fragment != "" {
+		fragment = u.Fragment
+	}
+	y := &url.URL{
+		Scheme:   z.Scheme,
+		User:     user,
+		Host:     host,
+		Path:     upath,
+		RawPath:  rawPath,
+		RawQuery: q.Encode(),
+		Fragment: fragment,
+	}
+	return y.String()
+}
+
+// normalizeSpannerDSN rewrites runn's spanner://project/instance/database to spanner:///project/instance/database.
+// WHY: dburl v0.43.0 reads spanner://host:port/project/instance/database, so runn's form fails with "missing path".
+// An empty authority makes dburl read every segment as the path. The scheme is matched case insensitively and the
+// opaque form and a trailing slash are accepted, as dburl v0.25.3 did.
+func normalizeSpannerDSN(dsn string) string {
+	m := leadingSchemeRe.FindStringSubmatch(dsn)
+	if len(m) == 0 || m[2] != "" {
+		return dsn
+	}
+	if s := strings.ToLower(m[1]); s != "spanner" && s != "sp" {
+		return dsn
+	}
+	rest := dsn[len(m[0]):]
+	if strings.HasPrefix(rest, "///") {
+		return dsn
+	}
+	p, q, hasQuery := strings.Cut(strings.TrimPrefix(rest, "//"), "?")
+	p = strings.TrimSuffix(p, "/")
+	if hasQuery {
+		p += "?" + q
+	}
+	return m[1] + ":///" + p
+}
 
 func (rnr *dbRunner) Run(ctx context.Context, s *step) error {
 	o := s.parent
@@ -442,7 +497,11 @@ func connectDB(dsn string) (TxQuerier, error) {
 		d := strings.Split(strings.Split(dsn, "://")[1], "/")
 		db, err = sql.Open("spanner", fmt.Sprintf(`projects/%s/instances/%s/databases/%s;workaroundConnectionInvalidationKey=%d`, d[0], d[1], d[2], key))
 	} else {
-		db, err = dburl.Open(normalizeDSN(dsn))
+		var driver, src string
+		driver, src, err = resolveDSN(dsn)
+		if err == nil {
+			db, err = sql.Open(driver, src)
+		}
 	}
 	if err != nil {
 		return nil, err

@@ -456,6 +456,21 @@ func (rnr *dbRunner) run(ctx context.Context, q *dbQuery, s *step) error {
 				}
 				for i, c := range columns {
 					t := strings.ToUpper(types[i].DatabaseTypeName())
+					if t == "UNSIGNED BIGINT" { // MySQL
+						// WHY: since go-sql-driver/mysql v1.11.0 a text query returns BIGINT UNSIGNED as int64 when it
+						// fits and as decimal bytes otherwise, which the []byte case below cannot read. runn has stored
+						// it as uint64, as v1.10.1 returned it.
+						switch v := vals[i].(type) {
+						case int64:
+							vals[i] = uint64(v) //nolint:gosec // the driver returns int64 for an unsigned column only when it fits
+						case []byte:
+							n, err := strconv.ParseUint(string(v), 10, 64)
+							if err != nil {
+								return newErrUnrecoverable(fmt.Errorf("invalid column: evaluated %s, but got %s(%s): %w", c, t, v, err))
+							}
+							vals[i] = n
+						}
+					}
 					switch v := vals[i].(type) {
 					case []byte:
 						s := string(v)

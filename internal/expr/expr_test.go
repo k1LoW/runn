@@ -2,6 +2,7 @@ package expr
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -864,4 +865,54 @@ func TestEvalCallsStoreFunctionShadowingExprBuiltin(t *testing.T) {
 			t.Error(diff)
 		}
 	})
+}
+
+func TestEvalWithTraceFormatsTraceTreeOfStoreFunctionShadowingExprBuiltin(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"merge": builtin.Merge,
+		"a":     map[string]any{"a": 1, "b": 2},
+		"b":     map[string]any{"b": 3, "c": 4},
+	}
+	got, err := EvalWithTrace("merge(a, b).b == 4", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OutputAsBool() {
+		t.Fatal("want false")
+	}
+	tree, err := got.FormatTraceTree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "merge(a, b).b => 3"; !strings.Contains(tree, want) {
+		t.Errorf("got %q, want it to contain %q", tree, want)
+	}
+}
+
+func TestEvalCallsStoreFunctionNamedAsExprBuiltinAddedAfterV1_17(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"log2": func(v any) string { return fmt.Sprintf("custom:%v", v) },
+	}
+	for _, name := range []string{"Eval", "EvalWithTrace"} {
+		t.Run(name, func(t *testing.T) {
+			var got any
+			switch name {
+			case "Eval":
+				v, err := Eval("log2(8)", store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = v
+			case "EvalWithTrace":
+				v, err := EvalWithTrace("log2(8)", store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = v.Output
+			}
+			if got != "custom:8" {
+				t.Errorf("got %v, want %v", got, "custom:8")
+			}
+		})
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/conf"
 	"github.com/expr-lang/expr/parser"
 	"github.com/xlab/treeprint"
 )
@@ -16,6 +17,9 @@ type EvalResult struct {
 	Source             string
 	Env                EvalEnv
 	TreePrinterOptions []TreePrinterOption
+	// DisabledBuiltins are the expr built-ins that were disabled when Source was compiled.
+	// FormatTraceTree parses Source again, and it must get the same nodes that the trace was recorded against.
+	DisabledBuiltins []string
 }
 
 func (e *EvalResult) OutputAsBool() bool {
@@ -28,7 +32,11 @@ func (e *EvalResult) OutputAsBool() bool {
 }
 
 func (e *EvalResult) FormatTraceTree(opts ...TreePrinterOption) (string, error) {
-	parsed, err := parser.Parse(e.Source)
+	cfg := conf.CreateNew()
+	for _, name := range e.DisabledBuiltins {
+		cfg.Disabled[name] = true
+	}
+	parsed, err := parser.ParseWithConfig(e.Source, cfg)
 	if err != nil {
 		return "", err
 	}

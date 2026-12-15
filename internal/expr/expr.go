@@ -34,11 +34,13 @@ var baseTreePrinterOptions = []exprtrace.TreePrinterOption{
 
 var evalMu sync.Mutex //FIXME: remove global mutex
 
-// shadowedBuiltins are expr built-in functions that runn also defines as built-in functions of its own.
+// shadowedBuiltins are the expr built-ins added after expr v1.17, which runn disables.
 // runn compiles expressions without expr.Env, so expr resolves these names to its own built-ins
-// instead of the functions in the store unless they are disabled.
+// instead of the functions in the store, such as runn's merge() or a function a library user
+// registers with runn.Func. Disabling them keeps every name resolving as it did with expr v1.17.
 var shadowedBuiltins = []string{
-	"merge", // expr v1.18.0 added merge() returning map[any]any, which runn's merge() never returns.
+	"log2",  // added in expr v1.18.0
+	"merge", // added in expr v1.18.0, returning map[any]any, which runn's merge() never returns
 }
 
 func compileOptions() []expr.Option {
@@ -76,6 +78,7 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 		Source:             e,
 		Env:                exprtrace.EvalEnv(m),
 		TreePrinterOptions: baseTreePrinterOptions,
+		DisabledBuiltins:   shadowedBuiltins,
 	}
 
 	return result, nil

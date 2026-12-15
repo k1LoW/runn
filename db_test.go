@@ -884,3 +884,15 @@ func TestResolveDSNOpensSQLiteWithRunnOwnDriver(t *testing.T) {
 		})
 	}
 }
+
+func TestDBRunnerKeepsSQLiteUnsignedBigintSigned(t *testing.T) {
+	_, dsn := testutil.SQLite(t)
+	t.Setenv("TEST_DB", dsn)
+	o, err := New(Book("testdata/book/sqlite_unsigned_bigint.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Run(context.Background()); err != nil {
+		t.Error(err)
+	}
+}

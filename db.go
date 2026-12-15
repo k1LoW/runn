@@ -456,10 +456,12 @@ func (rnr *dbRunner) run(ctx context.Context, q *dbQuery, s *step) error {
 				}
 				for i, c := range columns {
 					t := strings.ToUpper(types[i].DatabaseTypeName())
-					if t == "UNSIGNED BIGINT" { // MySQL
+					if t == "UNSIGNED BIGINT" && isUint64ScanType(types[i].ScanType()) { // MySQL
 						// WHY: since go-sql-driver/mysql v1.11.0 a text query returns BIGINT UNSIGNED as int64 when it
 						// fits and as decimal bytes otherwise, which the []byte case below cannot read. runn has stored
 						// it as uint64, as v1.10.1 returned it.
+						// WHY not the type name alone. SQLite accepts UNSIGNED BIGINT as a declared type and stores
+						// signed integers in it, which must stay int.
 						switch v := vals[i].(type) {
 						case int64:
 							vals[i] = uint64(v) //nolint:gosec // the driver returns int64 for an unsigned column only when it fits
@@ -805,6 +807,10 @@ func separateStmt(stmt string) []string {
 		}
 	}
 	return stmts
+}
+
+func isUint64ScanType(t reflect.Type) bool {
+	return t == reflect.TypeFor[uint64]() || t == reflect.TypeFor[sql.Null[uint64]]()
 }
 
 func init() {

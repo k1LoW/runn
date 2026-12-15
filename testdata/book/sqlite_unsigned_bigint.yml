@@ -1,0 +1,17 @@
+desc: Test using SQLite UNSIGNED BIGINT
+runners:
+  db: ${TEST_DB}
+steps:
+  create:
+    db:
+      query: |
+        CREATE TABLE unsigned_bigints (id INTEGER PRIMARY KEY, col_unsigned_bigint UNSIGNED BIGINT);
+        INSERT INTO unsigned_bigints VALUES (1, 42), (2, -1);
+  select:
+    db:
+      query: SELECT col_unsigned_bigint FROM unsigned_bigints ORDER BY id;
+  test:
+    test: |
+      type(steps.select.rows[0].col_unsigned_bigint) == "int"
+      && steps.select.rows[0].col_unsigned_bigint == 42
+      && steps.select.rows[1].col_unsigned_bigint == -1

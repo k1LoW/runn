@@ -168,6 +168,20 @@ func TestReplaceDSN(t *testing.T) {
 			},
 			"spanner://other-project/test-instance/test-database",
 		},
+		{
+			"SPANNER://test-project/test-instance/test-database",
+			hostRules{
+				{"test-project", "other-project"},
+			},
+			"SPANNER://other-project/test-instance/test-database",
+		},
+		{
+			"sp:test-project/test-instance/test-database",
+			hostRules{
+				{"test-project", "other-project"},
+			},
+			"sp://other-project/test-instance/test-database",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.dsn, func(t *testing.T) {

@@ -5,6 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
+	"net/url"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -63,8 +67,7 @@ type DBResponse struct {
 }
 
 func newDBRunner(name, dsn string) (*dbRunner, error) {
-	_, err := dburl.Parse(normalizeDSN(dsn))
-	if err != nil {
+	if _, _, err := resolveDSN(dsn); err != nil {
 		return nil, err
 	}
 	return &dbRunner{
@@ -89,7 +92,185 @@ func normalizeDSN(dsn string) string {
 	if !slices.Contains(sql.Drivers(), "sqlite3") { // sqlite3 => github.com/mattn/go-sqlite3
 		dsn = dsnRep.Replace(dsn)
 	}
-	return memoryDSNRe.ReplaceAllString(dsn, "$1::memory:")
+	dsn = memoryDSNRe.ReplaceAllString(dsn, "$1::memory:")
+	return rewritePostgresScheme(dsn)
+}
+
+// resolveDSN returns the driver name and the data source name that runn passes to sql.Open for dsn.
+func resolveDSN(dsn string) (string, string, error) {
+	if src, ok, err := resolveSpannerDSN(dsn); ok {
+		return spannerDriver, src, err
+	}
+	u, err := dburl.Parse(normalizeDSN(dsn))
+	if err != nil {
+		return "", "", err
+	}
+	switch u.SchemeName {
+	case pqScheme, "postgres":
+		// The postgres scheme is reached only when dburl resolves a socket directory path or a file: DSN to it
+		// internally after reading the file system, which normalizeDSN cannot see.
+		src, err := genPostgresDSN(u)
+		if err != nil {
+			return "", "", err
+		}
+		return pqDriver, src, nil
+	case "cockroachdb", "redshift":
+		return pqDriver, genPostgresWireURL(postgresWireDefaults[u.SchemeName], &u.URL), nil
+	}
+	return u.Driver, u.DSN, nil
+}
+
+// leadingSchemeRe captures the leading scheme and its optional +transport suffix.
+var leadingSchemeRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9.\-]*)(\+[a-zA-Z0-9]+)?:`)
+
+// postgresSchemes lists the schemes that runn opens with lib/pq through dburl's pq scheme.
+// WHY: since dburl v0.43.0 these schemes resolve to the pgx driver, which runn does not register.
+// WHY not dburl.Register or dburl.Unregister. Its scheme registry is global and shared with every user of runn as a library.
+var postgresSchemes = []string{"postgres", "postgresql", "pg", "pgsql"}
+
+const (
+	pqScheme      = "pq"
+	pqDriver      = "postgres"
+	spannerDriver = "spanner"
+)
+
+func rewritePostgresScheme(dsn string) string {
+	m := leadingSchemeRe.FindStringSubmatch(dsn)
+	if len(m) == 0 || !slices.Contains(postgresSchemes, strings.ToLower(m[1])) {
+		return dsn
+	}
+	return pqScheme + dsn[len(m[1]):]
+}
+
+// postgresWireDefaults holds the URLs that dburl v0.25.3 merged into DSNs of products speaking the PostgreSQL
+// wire protocol before handing them to lib/pq, keyed by dburl scheme name.
+// WHY not rewrite them to pq like postgresSchemes. dburl's pq generator writes the keyword/value form, which
+// splits a multi host list at the last colon, joins repeated query values with a comma instead of a space and
+// lets the URL win over a query key that names the same parameter, all unlike the URL v1.11.1 passed to lib/pq.
+var postgresWireDefaults = map[string]*url.URL{
+	"cockroachdb": {Scheme: "postgres", Host: "localhost:26257", Path: "/", RawQuery: "sslmode=disable"},
+	"redshift":    {Scheme: "postgres", Host: "localhost:5439", Path: "/"},
+}
+
+// genPostgresWireURL merges u into the defaults z as dburl v0.25.3 GenFromURL did.
+func genPostgresWireURL(z, u *url.URL) string {
+	user := z.User
+	if u.User != nil {
+		user = u.User
+	}
+	host, port := z.Hostname(), z.Port()
+	if h := u.Hostname(); h != "" {
+		host = h
+	}
+	if p := u.Port(); p != "" {
+		port = p
+	}
+	// WHY: GenFromURL dropped the brackets of an IPv6 literal, which left a URL whose port cannot be told apart.
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	upath, rawPath := z.Path, z.RawPath
+	if u.Path != "" {
+		upath = u.Path
+	}
+	if u.RawPath != "" {
+		rawPath = u.RawPath
+	}
+	q := z.Query()
+	for k, v := range u.Query() {
+		q.Set(k, strings.Join(v, " "))
+	}
+	fragment := z.Fragment
+	if u.Fragment != "" {
+		fragment = u.Fragment
+	}
+	y := &url.URL{
+		Scheme:   z.Scheme,
+		User:     user,
+		Host:     host,
+		Path:     upath,
+		RawPath:  rawPath,
+		RawQuery: q.Encode(),
+		Fragment: fragment,
+	}
+	return y.String()
+}
+
+// genPostgresDSN generates the keyword/value DSN for lib/pq as dburl v0.25.3 GenPostgres did.
+// WHY not dburl.GenPostgres. Since dburl v0.43.0 it quotes and escapes every value holding a space, a quote or a
+// backslash, so a value quoted or escaped by hand, or one with trailing spaces that lib/pq trimmed, changes meaning.
+func genPostgresDSN(u *dburl.URL) (string, error) {
+	host, port, dbname := u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/")
+	if host == "." {
+		return "", dburl.ErrRelativePathNotSupported
+	}
+	if u.Transport == "unix" {
+		if host == "" {
+			dbname = "/" + dbname
+		}
+		host, port, dbname = resolvePostgresSocketDir(path.Join(host, dbname))
+	}
+	q := u.Query()
+	q.Set("host", host)
+	q.Set("port", port)
+	q.Set("dbname", dbname)
+	if u.User != nil {
+		q.Set("user", u.User.Username())
+		pass, _ := u.User.Password()
+		q.Set("password", pass)
+	}
+	keys := slices.Sorted(maps.Keys(q))
+	opts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v := strings.Join(q[k], ","); v != "" {
+			opts = append(opts, k+"="+v)
+		}
+	}
+	return strings.Join(opts, " "), nil
+}
+
+// resolvePostgresSocketDir splits s into the socket directory, the port and the database name as dburl v0.25.3 did.
+func resolvePostgresSocketDir(s string) (string, string, string) {
+	dir := s
+	for dir != "" && dir != "/" && dir != "." {
+		port := ""
+		i, j := strings.LastIndex(dir, ":"), strings.LastIndex(dir, "/")
+		if i != -1 && i > j {
+			port, dir = dir[i+1:], dir[:i]
+		}
+		if fi, err := dburl.Stat(dir); err == nil && fi.IsDir() {
+			dbname := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, dir), ":"+port), "/")
+			return dir, port, dbname
+		}
+		if j != -1 {
+			dir = dir[:j]
+		} else {
+			dir = ""
+		}
+	}
+	return s, "", ""
+}
+
+// resolveSpannerDSN reports whether dsn has a spanner scheme and, if so, the DSN for go-sql-spanner.
+// It reads spanner://project/instance/database by splitting the raw string on slashes, as connectDB did in v1.11.1,
+// so any scheme case, the opaque form and segments past the database are accepted as they were then.
+// WHY not dburl. Since v0.43.0 it reads spanner://host:port/project/instance/database, and it percent decodes the
+// path before counting segments, which would accept a DSN whose raw segments do not name a project, an instance and
+// a database.
+func resolveSpannerDSN(dsn string) (string, bool, error) {
+	_, rest, ok := splitSpannerDSN(dsn)
+	if !ok {
+		return "", false, nil
+	}
+	p, _, _ := strings.Cut(rest, "?")
+	d := strings.Split(p, "/")
+	if len(d) < 3 || d[0] == "" || d[1] == "" || d[2] == "" {
+		return "", true, fmt.Errorf("invalid spanner DSN %q: want spanner://project/instance/database", dsn)
+	}
+	return fmt.Sprintf("projects/%s/instances/%s/databases/%s", d[0], d[1], d[2]), true, nil
 }
 
 func (rnr *dbRunner) Run(ctx context.Context, s *step) error {
@@ -356,23 +537,30 @@ func (q *dbQuery) generateTraceStmtComment(s *step) (string, error) {
 	return fmt.Sprintf(" /* %s */", string(tj)), nil
 }
 
-func isSpannerDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "sp://") || strings.HasPrefix(dsn, "spanner://")
+// splitSpannerDSN reports whether dsn has a spanner or sp scheme in any case, and returns the scheme as written and
+// the rest after "scheme:" without a leading "//", so the authority form and the opaque form read the same.
+func splitSpannerDSN(dsn string) (string, string, bool) {
+	m := leadingSchemeRe.FindStringSubmatch(dsn)
+	if len(m) == 0 || m[2] != "" {
+		return "", "", false
+	}
+	if s := strings.ToLower(m[1]); s != "spanner" && s != "sp" {
+		return "", "", false
+	}
+	return m[1], strings.TrimPrefix(dsn[len(m[0]):], "//"), true
 }
 
 func connectDB(dsn string) (TxQuerier, error) {
-	var (
-		db  *sql.DB
-		err error
-	)
-	if isSpannerDSN(dsn) {
+	driver, src, err := resolveDSN(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if driver == spannerDriver {
 		// NOTE: go-sql-spanner trys to reuse the connection internally when the same DSN is specified.
 		key := atomic.AddUint64(&spannerInvalidatonKeyCounter, 1)
-		d := strings.Split(strings.Split(dsn, "://")[1], "/")
-		db, err = sql.Open("spanner", fmt.Sprintf(`projects/%s/instances/%s/databases/%s;workaroundConnectionInvalidationKey=%d`, d[0], d[1], d[2], key))
-	} else {
-		db, err = dburl.Open(normalizeDSN(dsn))
+		src = fmt.Sprintf("%s;workaroundConnectionInvalidationKey=%d", src, key)
 	}
+	db, err := sql.Open(driver, src)
 	if err != nil {
 		return nil, err
 	}

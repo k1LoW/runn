@@ -118,12 +118,13 @@ func (r hostRules) dialTimeoutFunc() func(network, address string, timeout time.
 
 func (r hostRules) replaceDSN(dsn string) string { //nostyle:recvtype
 	var u *url.URL
-	if isSpannerDSN(dsn) {
+	if scheme, rest, ok := splitSpannerDSN(dsn); ok {
 		// dburl expects spanner://host:port/project/instance/database and rejects runn's spanner://project/instance/database form.
-		pu, err := url.Parse(dsn)
+		pu, err := url.Parse(scheme + "://" + rest)
 		if err != nil {
 			return dsn
 		}
+		pu.Scheme = scheme
 		u = pu
 	} else {
 		du, err := dburl.Parse(dsn)

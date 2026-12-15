@@ -262,14 +262,11 @@ func resolvePostgresSocketDir(s string) (string, string, string) {
 // path before counting segments, which would accept a DSN whose raw segments do not name a project, an instance and
 // a database.
 func resolveSpannerDSN(dsn string) (string, bool, error) {
-	m := leadingSchemeRe.FindStringSubmatch(dsn)
-	if len(m) == 0 || m[2] != "" {
+	_, rest, ok := splitSpannerDSN(dsn)
+	if !ok {
 		return "", false, nil
 	}
-	if s := strings.ToLower(m[1]); s != "spanner" && s != "sp" {
-		return "", false, nil
-	}
-	p, _, _ := strings.Cut(strings.TrimPrefix(dsn[len(m[0]):], "//"), "?")
+	p, _, _ := strings.Cut(rest, "?")
 	d := strings.Split(p, "/")
 	if len(d) < 3 || d[0] == "" || d[1] == "" || d[2] == "" {
 		return "", true, fmt.Errorf("invalid spanner DSN %q: want spanner://project/instance/database", dsn)
@@ -541,8 +538,17 @@ func (q *dbQuery) generateTraceStmtComment(s *step) (string, error) {
 	return fmt.Sprintf(" /* %s */", string(tj)), nil
 }
 
-func isSpannerDSN(dsn string) bool {
-	return strings.HasPrefix(dsn, "sp://") || strings.HasPrefix(dsn, "spanner://")
+// splitSpannerDSN reports whether dsn has a spanner or sp scheme in any case, and returns the scheme as written and
+// the rest after "scheme:" without a leading "//", so the authority form and the opaque form read the same.
+func splitSpannerDSN(dsn string) (string, string, bool) {
+	m := leadingSchemeRe.FindStringSubmatch(dsn)
+	if len(m) == 0 || m[2] != "" {
+		return "", "", false
+	}
+	if s := strings.ToLower(m[1]); s != "spanner" && s != "sp" {
+		return "", "", false
+	}
+	return m[1], strings.TrimPrefix(dsn[len(m[0]):], "//"), true
 }
 
 func connectDB(dsn string) (TxQuerier, error) {

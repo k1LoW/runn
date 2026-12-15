@@ -781,7 +781,7 @@ func (bk *book) applyBuiltinFunctions() error {
 		Func("omit", builtin.Omit),
 		Func("merge", builtin.Merge),
 		Func("input", func(msg, defaultMsg any) string {
-			return prompter.Prompt(cast.ToString(msg), cast.ToString(defaultMsg))
+			return promptOrDefault(&prompter.Prompter{Message: cast.ToString(msg), Default: cast.ToString(defaultMsg)})
 		}),
 		Func("secret", func(msg any) string {
 			return prompter.Password(cast.ToString(msg))

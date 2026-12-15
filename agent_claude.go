@@ -66,7 +66,7 @@ func newClaudeProvider(cfg *AgentRunnerConfig) (*claudeProvider, error) {
 				for i, o := range q.Options {
 					labels[i] = o.Label
 				}
-				return prompter.Choose(q.Text, labels, labels[0]), nil
+				return promptOrDefault(&prompter.Prompter{Message: q.Text, Choices: labels, Default: labels[0]}), nil
 			}
 			return prompter.Prompt(q.Text, ""), nil
 		}))

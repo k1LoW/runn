@@ -2,6 +2,7 @@ package expr
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -809,6 +810,190 @@ func TestEvalExpand(t *testing.T) {
 				return
 			}
 			if diff := cmp.Diff(got, tt.want, nil); diff != "" {
+				t.Error(diff)
+			}
+		})
+	}
+}
+
+func TestEvalCallsStoreFunctionShadowingExprBuiltin(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"merge": builtin.Merge,
+		"a":     map[string]any{"a": 1, "b": 2},
+		"b":     map[string]any{"b": 3, "c": 4},
+	}
+	want := map[string]any{"a": 1, "b": 3, "c": 4}
+	// EvalExpand decodes its output as YAML, which reads integers as uint64.
+	wantExpanded := map[string]any{"a": uint64(1), "b": uint64(3), "c": uint64(4)}
+
+	t.Run("Eval", func(t *testing.T) {
+		got, err := Eval("merge(a, b)", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalWithTrace", func(t *testing.T) {
+		got, err := EvalWithTrace("merge(a, b)", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got.Output); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalExpand single value", func(t *testing.T) {
+		got, err := EvalExpand("{{ merge(a, b) }}", store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(wantExpanded, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+
+	t.Run("EvalExpand map", func(t *testing.T) {
+		got, err := EvalExpand(map[string]any{"headers": "{{ merge(a, b) }}"}, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(map[string]any{"headers": wantExpanded}, got); diff != "" {
+			t.Error(diff)
+		}
+	})
+}
+
+func TestEvalWithTraceFormatsTraceTreeOfStoreFunctionShadowingExprBuiltin(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"merge": builtin.Merge,
+		"a":     map[string]any{"a": 1, "b": 2},
+		"b":     map[string]any{"b": 3, "c": 4},
+	}
+	got, err := EvalWithTrace("merge(a, b).b == 4", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OutputAsBool() {
+		t.Fatal("want false")
+	}
+	tree, err := got.FormatTraceTree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "merge(a, b).b => 3"; !strings.Contains(tree, want) {
+		t.Errorf("got %q, want it to contain %q", tree, want)
+	}
+}
+
+func TestEvalCallsStoreFunctionNamedAsExprBuiltinAddedAfterV1_17(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"log2": func(v any) string { return fmt.Sprintf("custom:%v", v) },
+	}
+	for _, name := range []string{"Eval", "EvalWithTrace"} {
+		t.Run(name, func(t *testing.T) {
+			var got any
+			switch name {
+			case "Eval":
+				v, err := Eval("log2(8)", store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = v
+			case "EvalWithTrace":
+				v, err := EvalWithTrace("log2(8)", store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = v.Output
+			}
+			if got != "custom:8" {
+				t.Errorf("got %v, want %v", got, "custom:8")
+			}
+		})
+	}
+}
+
+func TestEvalBuildsStringsOverExprDefaultMemoryBudget(t *testing.T) {
+	big := strings.Repeat("x", 600_000)
+	store := exprtrace.EvalEnv{
+		"big":   big,
+		"items": []any{map[string]any{"name": big}, map[string]any{"name": big}},
+	}
+	tests := []string{
+		"len(big + big) == 1200000",
+		"len(toJSON(items)) > 1000000",
+		`len(replace(big, "x", "yy")) == 1200000`,
+		"len(string(items)) > 1000000",
+	}
+	for _, e := range tests {
+		t.Run(e, func(t *testing.T) {
+			got, err := Eval(e, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != true {
+				t.Errorf("got %v, want true", got)
+			}
+			tr, err := EvalWithTrace(e, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tr.OutputAsBool() {
+				t.Error("EvalWithTrace: got false, want true")
+			}
+		})
+	}
+}
+
+func TestEvalWithTraceFormatsFloatLiteralsAsExprV1_17(t *testing.T) {
+	store := exprtrace.EvalEnv{"price": 1.5}
+	got, err := EvalWithTrace("price * 2.0 == 4.0", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := got.FormatTraceTree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `price * 2.0 == 4.0
+│
+├── price * 2 => 3
+│   ├── price => 1.5
+│   └── 2
+└── 4
+`
+	if diff := cmp.Diff(want, tree); diff != "" {
+		t.Error(diff)
+	}
+}
+
+func TestEvalWithTraceFormatsFailedCallWithFloatLiterals(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"compare": builtin.Compare,
+		"gt":      func(a, b float64) bool { return a > b },
+	}
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"compare(1.0, 2.0)", "compare(1.0, 2.0)\n│\n└── (diff) =>   float64(\n    - \t1,\n    + \t2,\n      )\n"},
+		{"gt(1.0, 2.0) == true", "gt(1.0, 2.0) == true\n│\n├── gt(1, 2) => false\n└── true\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, err := EvalWithTrace(tt.in, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := got.FormatTraceTree()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, tree); diff != "" {
 				t.Error(diff)
 			}
 		})

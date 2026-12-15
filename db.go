@@ -76,6 +76,8 @@ func newDBRunner(name, dsn string) (*dbRunner, error) {
 	}, nil
 }
 
+const moderncSqliteDriver = "moderncsqlite"
+
 var dsnRep = strings.NewReplacer("sqlite://", "moderncsqlite://", "sqlite3://", "moderncsqlite://", "sq://", "moderncsqlite://")
 
 // WHY: net/url rejects `://:memory:` because `:memory:` is not a valid port ( https://go.dev/issue/75223 ).
@@ -116,9 +118,40 @@ func resolveDSN(dsn string) (string, string, error) {
 		return pqDriver, src, nil
 	case "cockroachdb", "redshift":
 		return pqDriver, genPostgresWireURL(postgresWireDefaults[u.SchemeName], &u.URL), nil
+	case moderncSqliteDriver:
+		// WHY: since dburl v0.61.0 the moderncsqlite scheme names the driver sqlite, the instance that
+		// modernc.org/sqlite registers and shares with every package in the process. runn keeps opening its own.
+		return moderncSqliteDriver, u.DSN, nil
+	}
+	if gen, ok := generatorsWithDefaults[u.SchemeName]; ok {
+		// dburl.Parse restores u.RawQuery after it generates u.DSN, so gen reads the query as written.
+		src, driver, err := gen(u)
+		if err != nil {
+			return "", "", err
+		}
+		if driver == "" {
+			driver = u.SchemeName
+		}
+		return driver, src, nil
 	}
 	return u.Driver, u.DSN, nil
 }
+
+// generatorsWithDefaults maps each dburl scheme that has query defaults to its DSN generator.
+// WHY: since dburl v0.61.0 dburl.Parse adds query defaults to the DSN of these schemes, such as
+// parseTime=true, loc=Local and sql_mode=ansi for mysql. They change what a runbook reads and how MySQL reads
+// its queries, so runn writes the DSN without them as it did in v1.11.1.
+// WHY not dburl.Unregister and dburl.Register without the defaults. Its scheme registry is global and shared
+// with every user of runn as a library.
+var generatorsWithDefaults = func() map[string]func(*dburl.URL) (string, string, error) {
+	m := map[string]func(*dburl.URL) (string, string, error){}
+	for _, s := range dburl.BaseSchemes() {
+		if len(s.Defaults) > 0 {
+			m[s.Name] = s.Generator
+		}
+	}
+	return m
+}()
 
 // leadingSchemeRe captures the leading scheme and its optional +transport suffix.
 var leadingSchemeRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9.\-]*)(\+[a-zA-Z0-9]+)?:`)
@@ -423,6 +456,23 @@ func (rnr *dbRunner) run(ctx context.Context, q *dbQuery, s *step) error {
 				}
 				for i, c := range columns {
 					t := strings.ToUpper(types[i].DatabaseTypeName())
+					if t == "UNSIGNED BIGINT" && isUint64ScanType(types[i].ScanType()) { // MySQL
+						// WHY: since go-sql-driver/mysql v1.11.0 a text query returns BIGINT UNSIGNED as int64 when it
+						// fits and as decimal bytes otherwise, which the []byte case below cannot read. runn has stored
+						// it as uint64, as v1.10.1 returned it.
+						// WHY not the type name alone. SQLite accepts UNSIGNED BIGINT as a declared type and stores
+						// signed integers in it, which must stay int.
+						switch v := vals[i].(type) {
+						case int64:
+							vals[i] = uint64(v) //nolint:gosec // the driver returns int64 for an unsigned column only when it fits
+						case []byte:
+							n, err := strconv.ParseUint(string(v), 10, 64)
+							if err != nil {
+								return newErrUnrecoverable(fmt.Errorf("invalid column: evaluated %s, but got %s(%s): %w", c, t, v, err))
+							}
+							vals[i] = n
+						}
+					}
 					switch v := vals[i].(type) {
 					case []byte:
 						s := string(v)
@@ -759,8 +809,12 @@ func separateStmt(stmt string) []string {
 	return stmts
 }
 
+func isUint64ScanType(t reflect.Type) bool {
+	return t == reflect.TypeFor[uint64]() || t == reflect.TypeFor[sql.Null[uint64]]()
+}
+
 func init() {
-	if !slices.Contains(sql.Drivers(), "moderncsqlite") {
-		sql.Register("moderncsqlite", &sqlite.Driver{})
+	if !slices.Contains(sql.Drivers(), moderncSqliteDriver) {
+		sql.Register(moderncSqliteDriver, &sqlite.Driver{})
 	}
 }

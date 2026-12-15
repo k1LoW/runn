@@ -79,6 +79,7 @@ func TestRunUsingMySQL(t *testing.T) {
 	}{
 		{"testdata/book/mysql.yml"},
 		{"testdata/book/db_connection.yml"},
+		{"testdata/book/mysql_unsigned_bigint.yml"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.book, func(t *testing.T) {

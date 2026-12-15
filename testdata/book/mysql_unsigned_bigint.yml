@@ -1,0 +1,20 @@
+desc: Test using MySQL BIGINT UNSIGNED
+runners:
+  db: ${TEST_DB}
+steps:
+  create:
+    db:
+      query: |
+        CREATE TABLE unsigned_bigints (id INT PRIMARY KEY, col_unsigned_bigint BIGINT UNSIGNED);
+        INSERT INTO unsigned_bigints VALUES (1, 42), (2, 18446744073709551615);
+  select:
+    db:
+      query: SELECT col_unsigned_bigint FROM unsigned_bigints ORDER BY id;
+  test_fits_int64:
+    test: |
+      type(steps.select.rows[0].col_unsigned_bigint) == "uint"
+      && steps.select.rows[0].col_unsigned_bigint == 42
+  test_exceeds_int64:
+    test: |
+      type(steps.select.rows[1].col_unsigned_bigint) == "uint"
+      && string(steps.select.rows[1].col_unsigned_bigint) == "18446744073709551615"

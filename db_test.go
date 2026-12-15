@@ -834,3 +834,65 @@ func TestNewDBRunnerRejectsInvalidSpannerDSN(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDSNWritesMySQLDSNWithoutDburlDefaults(t *testing.T) {
+	tests := []struct {
+		dsn  string
+		want string
+	}{
+		{"mysql://dbuser:dbpass@hostname:3306/dbname", "dbuser:dbpass@tcp(hostname:3306)/dbname"},
+		{"my://dbuser:dbpass@hostname:3306/dbname", "dbuser:dbpass@tcp(hostname:3306)/dbname"},
+		{"mysql://dbuser:dbpass@hostname:3306/dbname?parseTime=true", "dbuser:dbpass@tcp(hostname:3306)/dbname?parseTime=true"},
+		{"mysql+unix:/var/run/mysqld/mysqld.sock/dbname", "unix(/var/run/mysqld/mysqld.sock/dbname)/"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.dsn, func(t *testing.T) {
+			t.Parallel()
+			driver, src, err := resolveDSN(tt.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if driver != "mysql" || src != tt.want {
+				t.Errorf("got (%q, %q), want (%q, %q)", driver, src, "mysql", tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveDSNOpensSQLiteWithRunnOwnDriver(t *testing.T) {
+	tests := []struct {
+		dsn  string
+		want string
+	}{
+		{"sqlite:///path/to/dbname.db", "/path/to/dbname.db"},
+		{"sqlite3:///path/to/dbname.db", "/path/to/dbname.db"},
+		{"sq://dbname.db", "dbname.db"},
+		{"sqlite://:memory:", ":memory:"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.dsn, func(t *testing.T) {
+			t.Parallel()
+			driver, src, err := resolveDSN(tt.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if driver != moderncSqliteDriver || src != tt.want {
+				t.Errorf("got (%q, %q), want (%q, %q)", driver, src, moderncSqliteDriver, tt.want)
+			}
+		})
+	}
+}
+
+func TestDBRunnerKeepsSQLiteUnsignedBigintSigned(t *testing.T) {
+	_, dsn := testutil.SQLite(t)
+	t.Setenv("TEST_DB", dsn)
+	o, err := New(Book("testdata/book/sqlite_unsigned_bigint.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Run(context.Background()); err != nil {
+		t.Error(err)
+	}
+}

@@ -10,8 +10,12 @@ import (
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/compiler"
+	"github.com/expr-lang/expr/conf"
 	"github.com/expr-lang/expr/file"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/parser/lexer"
+	"github.com/expr-lang/expr/vm"
 	"github.com/goccy/go-yaml"
 	"github.com/k1LoW/expand"
 	"github.com/k1LoW/runn/internal/builtin"
@@ -31,6 +35,23 @@ var baseTreePrinterOptions = []exprtrace.TreePrinterOption{
 
 var evalMu sync.Mutex //FIXME: remove global mutex
 
+// shadowedBuiltins are the expr built-ins added after expr v1.17, which runn disables.
+// runn compiles expressions without expr.Env, so expr resolves these names to its own built-ins
+// instead of the functions in the store, such as runn's merge() or a function a library user
+// registers with runn.Func. Disabling them keeps every name resolving as it did with expr v1.17.
+var shadowedBuiltins = []string{
+	"log2",  // added in expr v1.18.0
+	"merge", // added in expr v1.18.0, returning map[any]any, which runn's merge() never returns
+}
+
+func compileOptions() []expr.Option {
+	opts := make([]expr.Option, 0, len(shadowedBuiltins))
+	for _, name := range shadowedBuiltins {
+		opts = append(opts, expr.DisableBuiltin(name))
+	}
+	return opts
+}
+
 func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, error) {
 	e = trimDeprecatedComment(e)
 	var result *exprtrace.EvalResult
@@ -38,13 +59,13 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 	trace := exprtrace.NewStore()
 	tracer := exprtrace.NewTracer(trace, store)
 	evalMu.Lock()
-	program, err := expr.Compile(e, tracer.Patches()...)
+	program, err := expr.Compile(e, append(compileOptions(), tracer.Patches()...)...)
 	evalMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
 	env := tracer.InstallTracerFunctions(store)
-	out, err := expr.Run(program, env)
+	out, err := runProgram(program, env)
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
@@ -58,17 +79,47 @@ func EvalWithTrace(e string, store exprtrace.EvalEnv) (*exprtrace.EvalResult, er
 		Source:             e,
 		Env:                exprtrace.EvalEnv(m),
 		TreePrinterOptions: baseTreePrinterOptions,
+		DisabledBuiltins:   shadowedBuiltins,
 	}
 
 	return result, nil
 }
 
 func Eval(e string, store exprtrace.EvalEnv) (any, error) {
-	v, err := expr.Eval(trimDeprecatedComment(e), store)
+	v, err := evalExpr(trimDeprecatedComment(e), store)
 	if err != nil {
 		return nil, fmt.Errorf("eval error: %w", err)
 	}
 	return v, nil
+}
+
+// evalExpr evaluates e as expr.Eval does, but with shadowedBuiltins disabled.
+// WHY not expr.Eval. It offers no way to disable a built-in.
+func evalExpr(e string, env any) (any, error) {
+	cfg := conf.CreateNew()
+	for _, name := range shadowedBuiltins {
+		cfg.Disabled[name] = true
+	}
+	tree, err := parser.ParseWithConfig(e, cfg)
+	if err != nil {
+		return nil, err
+	}
+	program, err := compiler.Compile(tree, nil)
+	if err != nil {
+		return nil, err
+	}
+	return runProgram(program, env)
+}
+
+// runProgram runs program without a memory budget.
+// WHY not expr.Run. Since expr v1.18 the default budget (conf.DefaultMemoryBudget, 1e6) also counts the strings that
+// toJSON, string, replace, + and other operations build, so an expression over a large response body failed with
+// "memory budget exceeded", while expr v1.17 counted no strings.
+// WHY not a larger finite budget. The budget cannot count strings apart from the allocations expr v1.17 counted,
+// and any limit could still reject an expression over a response that runn handled before.
+func runProgram(program *vm.Program, env any) (any, error) {
+	v := vm.VM{MemoryBudget: math.MaxUint}
+	return v.Run(program, env)
 }
 
 // EvalAny evaluate any type. but, EvalAny do not evaluate map key.
@@ -152,7 +203,7 @@ func EvalExpand(in any, store exprtrace.EvalEnv) (any, error) {
 		}
 		if !strings.Contains(s, ":") {
 			// Single value
-			repFn := expand.ExprRepFn(delimStart, delimEnd, store)
+			repFn := exprRepFn(delimStart, delimEnd, store)
 			e, err := repFn(s)
 			if err != nil {
 				return nil, err
@@ -169,12 +220,12 @@ func EvalExpand(in any, store exprtrace.EvalEnv) (any, error) {
 			return out, nil
 		}
 	}
-	// Expand using expand.ExprRepFn
+	// Expand using exprRepFn
 	b, err := yaml.Marshal(in)
 	if err != nil {
 		return nil, err
 	}
-	e, err := expand.ReplaceYAML(string(b), expand.ExprRepFn(delimStart, delimEnd, store), expand.ReplaceMapKey())
+	e, err := expand.ReplaceYAML(string(b), exprRepFn(delimStart, delimEnd, store), expand.ReplaceMapKey())
 	if err != nil {
 		return nil, err
 	}

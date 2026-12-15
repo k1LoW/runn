@@ -693,6 +693,19 @@ func TestResolveDSNOpensPostgresFamilyWithPq(t *testing.T) {
 		{sockDir, "host=" + sockDir},
 		{sockDir + "/dbname", "dbname=dbname host=" + sockDir},
 		{"file:" + sockDir + "/dbname", "dbname=dbname host=" + sockDir},
+		// values are written as is so that lib/pq reads quotes, backslashes and trailing spaces as it did in v1.11.1
+		{"postgres://u:p@h/d?sslmode=disable ", "dbname=d host=h password=p sslmode=disable  user=u"},
+		{"postgres://u:p@h/d ", "dbname=d  host=h password=p user=u"},
+		{
+			"postgres://u:p@h/d?options=%27-c%20search_path%3Dfoo%27",
+			"dbname=d host=h options='-c search_path=foo' password=p user=u",
+		},
+		{"postgres://u:p%5C%5Cq@h/d", `dbname=d host=h password=p\\q user=u`},
+		{"postgres://u:%27p%20q%27@h/d", "dbname=d host=h password='p q' user=u"},
+		{
+			"postgres://u:p@h/d?application_name=%27my%20app%27",
+			"application_name='my app' dbname=d host=h password=p user=u",
+		},
 		{
 			"cockroachdb://dbuser@hostname/dbname",
 			"postgres://dbuser@hostname:26257/dbname?sslmode=disable",
@@ -781,6 +794,7 @@ func TestNewDBRunnerAcceptsSpannerDSN(t *testing.T) {
 		"spanner:test-project/test-instance/test-database",
 		"sp:test-project/test-instance/test-database",
 		"spanner://test-project/test-instance/test-database/",
+		"spanner://test-project/test-instance/test-database/extra",
 	}
 
 	for _, dsn := range tests {
@@ -796,6 +810,26 @@ func TestNewDBRunnerAcceptsSpannerDSN(t *testing.T) {
 			const want = "projects/test-project/instances/test-instance/databases/test-database"
 			if driver != "spanner" || src != want {
 				t.Errorf("got (%q, %q), want (%q, %q)", driver, src, "spanner", want)
+			}
+		})
+	}
+}
+
+func TestNewDBRunnerRejectsInvalidSpannerDSN(t *testing.T) {
+	tests := []string{
+		"spanner://test-project/test-instance",
+		"spanner://test-project//test-database",
+		"spanner:///test-project/test-instance/test-database",
+		"spanner://p%2Fi%2Fd",
+		"sp://u:p%2Fq@h/d",
+		"spanner://p/i%2Fd",
+	}
+
+	for _, dsn := range tests {
+		t.Run(dsn, func(t *testing.T) {
+			t.Parallel()
+			if _, err := newDBRunner("db", dsn); err == nil {
+				t.Error("want error")
 			}
 		})
 	}

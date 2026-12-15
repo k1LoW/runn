@@ -50,6 +50,8 @@ func PrintTree(trace *EvalTraceStore, env EvalEnv, node ast.Node, options ...Tre
 		counter: 0,
 	}
 	mapper.build(node)
+	// After mapper.build, because ast.Walk panics on a node type it does not know, such as legacyFloatNode.
+	ast.Walk(&node, &legacyFloatReplacer{})
 	walker := treePrinter{
 		trace:   trace,
 		env:     env,
@@ -66,6 +68,24 @@ func PrintTree(trace *EvalTraceStore, env EvalEnv, node ast.Node, options ...Tre
 
 	walker.walk(node, tree, -1, "")
 	return tree, nil
+}
+
+// legacyFloatNode prints a float literal as expr v1.17 did, so that 2.0 prints as 2.
+// WHY: since expr v1.18 ast.FloatNode.String keeps a trailing .0, which changed runn's failure output.
+type legacyFloatNode struct {
+	*ast.FloatNode
+}
+
+func (n *legacyFloatNode) String() string {
+	return fmt.Sprintf("%v", n.Value)
+}
+
+type legacyFloatReplacer struct{}
+
+func (*legacyFloatReplacer) Visit(node *ast.Node) {
+	if f, ok := (*node).(*ast.FloatNode); ok {
+		*node = &legacyFloatNode{FloatNode: f}
+	}
 }
 
 type treePrinter struct {
@@ -206,6 +226,8 @@ func (tp *treePrinter) walk(node ast.Node, print treeprint.Tree, labelIndex int,
 	case *ast.IntegerNode:
 		tp.addNode(print, labelIndex, labelPrefix, n.String())
 	case *ast.FloatNode:
+		tp.addNode(print, labelIndex, labelPrefix, n.String())
+	case *legacyFloatNode:
 		tp.addNode(print, labelIndex, labelPrefix, n.String())
 	case *ast.StringNode:
 		formatted, _ := json.Marshal(n.Value)

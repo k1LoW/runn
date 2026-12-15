@@ -948,3 +948,25 @@ func TestEvalBuildsStringsOverExprDefaultMemoryBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestEvalWithTraceFormatsFloatLiteralsAsExprV1_17(t *testing.T) {
+	store := exprtrace.EvalEnv{"price": 1.5}
+	got, err := EvalWithTrace("price * 2.0 == 4.0", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := got.FormatTraceTree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `price * 2.0 == 4.0
+│
+├── price * 2 => 3
+│   ├── price => 1.5
+│   └── 2
+└── 4
+`
+	if diff := cmp.Diff(want, tree); diff != "" {
+		t.Error(diff)
+	}
+}

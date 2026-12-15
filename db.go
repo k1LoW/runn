@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -89,8 +91,77 @@ func normalizeDSN(dsn string) string {
 	if !slices.Contains(sql.Drivers(), "sqlite3") { // sqlite3 => github.com/mattn/go-sqlite3
 		dsn = dsnRep.Replace(dsn)
 	}
-	return memoryDSNRe.ReplaceAllString(dsn, "$1::memory:")
+	dsn = memoryDSNRe.ReplaceAllString(dsn, "$1::memory:")
+	dsn = rewritePostgresFamilyDSN(dsn)
+	return spannerDSNRe.ReplaceAllString(dsn, "$1:///$2")
 }
+
+// leadingSchemeRe captures the leading scheme and its optional +transport suffix.
+var leadingSchemeRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9.\-]*)(\+[a-zA-Z0-9]+)?:`)
+
+// postgresFamilyDefaults lists the schemes runn opens with lib/pq, keyed by lowercased scheme.
+// A non nil value holds the defaults that dburl v0.25.3 filled in for products speaking the PostgreSQL wire protocol.
+// WHY: since dburl v0.43.0 these schemes resolve to the pgx driver, which runn does not register.
+// WHY not dburl.Register or dburl.Unregister. Its scheme registry is global and shared with every user of runn as a library.
+var postgresFamilyDefaults = func() map[string]*url.URL {
+	cockroachdb := &url.URL{Host: "localhost:26257", RawQuery: "sslmode=disable"}
+	redshift := &url.URL{Host: "localhost:5439"}
+	return map[string]*url.URL{
+		"postgres":    nil,
+		"postgresql":  nil,
+		"pg":          nil,
+		"pgsql":       nil,
+		"cockroachdb": cockroachdb,
+		"cockroach":   cockroachdb,
+		"cr":          cockroachdb,
+		"crdb":        cockroachdb,
+		"cdb":         cockroachdb,
+		"redshift":    redshift,
+		"rs":          redshift,
+	}
+}()
+
+// pqScheme is the dburl scheme that resolves to the lib/pq driver ("postgres").
+const pqScheme = "pq"
+
+func rewritePostgresFamilyDSN(dsn string) string {
+	m := leadingSchemeRe.FindStringSubmatch(dsn)
+	if len(m) == 0 {
+		return dsn
+	}
+	defaults, ok := postgresFamilyDefaults[strings.ToLower(m[1])]
+	if !ok {
+		return dsn
+	}
+	rewritten := pqScheme + m[2] + dsn[len(m[1])+len(m[2]):]
+	if defaults == nil {
+		return rewritten
+	}
+	u, err := url.Parse(rewritten)
+	if err != nil || u.Opaque != "" {
+		return rewritten
+	}
+	host, port := u.Hostname(), u.Port()
+	if host == "" {
+		host = defaults.Hostname()
+	}
+	if port == "" {
+		port = defaults.Port()
+	}
+	u.Host = net.JoinHostPort(host, port)
+	q := u.Query()
+	for k, v := range defaults.Query() {
+		if !q.Has(k) {
+			q[k] = v
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// WHY: dburl v0.43.0 reads spanner://host:port/project/instance/database, so runn's spanner://project/instance/database
+// fails with "missing path". An empty authority makes dburl read every segment as the path.
+var spannerDSNRe = regexp.MustCompile(`^(spanner|sp)://([^/])`)
 
 func (rnr *dbRunner) Run(ctx context.Context, s *step) error {
 	o := s.parent

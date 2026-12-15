@@ -115,6 +115,8 @@ func (tp *treePrinter) PeekNodeEvalResultOutput(node ast.Node) any {
 		return typedNode.Value
 	case *ast.FloatNode:
 		return typedNode.Value
+	case *legacyFloatNode:
+		return typedNode.Value
 	case *ast.ConstantNode:
 		return typedNode.Value
 	case *ast.StringNode:
@@ -177,6 +179,8 @@ func (tp *treePrinter) isPrimitiveNode(node ast.Node) bool {
 	case *ast.IntegerNode:
 		return true
 	case *ast.FloatNode:
+		return true
+	case *legacyFloatNode:
 		return true
 	case *ast.StringNode:
 		return true

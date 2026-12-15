@@ -970,3 +970,32 @@ func TestEvalWithTraceFormatsFloatLiteralsAsExprV1_17(t *testing.T) {
 		t.Error(diff)
 	}
 }
+
+func TestEvalWithTraceFormatsFailedCallWithFloatLiterals(t *testing.T) {
+	store := exprtrace.EvalEnv{
+		"compare": builtin.Compare,
+		"gt":      func(a, b float64) bool { return a > b },
+	}
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"compare(1.0, 2.0)", "compare(1.0, 2.0)\n│\n└── (diff) =>   float64(\n    - \t1,\n    + \t2,\n      )\n"},
+		{"gt(1.0, 2.0) == true", "gt(1.0, 2.0) == true\n│\n├── gt(1, 2) => false\n└── true\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, err := EvalWithTrace(tt.in, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := got.FormatTraceTree()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, tree); diff != "" {
+				t.Error(diff)
+			}
+		})
+	}
+}

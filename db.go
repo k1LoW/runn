@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net"
 	"net/url"
-	"os"
 	"path"
 	"reflect"
 	"regexp"
@@ -242,7 +241,7 @@ func resolvePostgresSocketDir(s string) (string, string, string) {
 		if i != -1 && i > j {
 			port, dir = dir[i+1:], dir[:i]
 		}
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+		if fi, err := dburl.Stat(dir); err == nil && fi.IsDir() {
 			dbname := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, dir), ":"+port), "/")
 			return dir, port, dbname
 		}

@@ -1,3 +1,13 @@
+## [v1.12.0](https://github.com/k1LoW/runn/compare/v1.11.2...v1.12.0) - 2026-12-15
+
+### Fix bug 🐛
+- fix: open postgres family and spanner DSNs as v1.11.1 did by @k1LoW in https://github.com/k1LoW/runn/pull/1559
+### Dependency Updates ⬆️
+- chore(deps): bump the dependencies group with 2 updates by @dependabot[bot] in https://github.com/k1LoW/runn/pull/1553
+- chore(deps): bump the dependencies group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/k1LoW/runn/pull/1562
+### Other Changes
+- chore(deps): bump 27 dependencies from #1557 and httpstub to v0.28.5 by @k1LoW in https://github.com/k1LoW/runn/pull/1561
+
 ## [v1.11.2](https://github.com/k1LoW/runn/compare/v1.11.1...v1.11.2) - 2026-11-18
 
 ### Dependency Updates ⬆️

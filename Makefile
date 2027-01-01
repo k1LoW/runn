@@ -45,10 +45,11 @@ doc:
 build:
 	go build -ldflags="$(BUILD_LDFLAGS)" -o runn cmd/runn/main.go
 
+# octocov-go-test-bench is pinned because v1.7.12 requires Go 1.26.10, newer than the go directive in go.mod that CI builds with.
 depsdev:
 	go install github.com/Songmu/ghch/cmd/ghch@latest
 	go install golang.org/x/vuln/cmd/govulncheck@latest
-	go install github.com/k1LoW/octocov-go-test-bench/cmd/octocov-go-test-bench@latest
+	go install github.com/k1LoW/octocov-go-test-bench/cmd/octocov-go-test-bench@v1.7.11
 	go install github.com/k1LoW/gostyle@latest
 	go install github.com/google/go-licenses/v2@latest
 

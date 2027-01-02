@@ -1,4 +1,4 @@
-FROM golang:1.26.8-trixie AS builder
+FROM golang:1.26.12-trixie AS builder
 
 WORKDIR /workdir/
 COPY . /workdir/

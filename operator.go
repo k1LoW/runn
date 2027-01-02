@@ -98,6 +98,7 @@ type operator struct {
 	stderr          *maskedio.Writer
 	newOnly         bool // Skip some errors for `runn list`
 	bookPath        string
+	randomRepeat    int // Number of previous random picks of the same runbook.
 	numberOfSteps   int // Number of steps for `runn list`
 	beforeFuncs     []func(*RunResult) error
 	afterFuncs      []func(*RunResult) error
@@ -1949,6 +1950,9 @@ func (opn *operatorN) runN(ctx context.Context) (*runNResult, error) {
 func (opn *operatorN) traverseOperators(op *operator) error {
 	defer func() {
 		opn.ops = lo.UniqBy(opn.ops, func(op *operator) string {
+			if op.randomRepeat > 0 {
+				return fmt.Sprintf("%s#%d", op.bookPathOrID(), op.randomRepeat)
+			}
 			return op.bookPathOrID()
 		})
 	}()
@@ -2150,6 +2154,7 @@ func randomOperators(ops []*operator, opts []Option, num int) ([]*operator, erro
 	var random []*operator
 	n := make([]*operator, len(ops))
 	copy(n, ops)
+	picked := map[string]int{}
 	for range num {
 		idx := r.Intn(len(n))
 		newOpts := append([]Option{Book(n[idx].bookPath)}, opts...)
@@ -2160,6 +2165,8 @@ func randomOperators(ops []*operator, opts []Option, num int) ([]*operator, erro
 			return nil, err
 		}
 		op.id = ops[idx].id // Copy id from original operator
+		op.randomRepeat = picked[op.bookPathOrID()]
+		picked[op.bookPathOrID()]++
 		random = append(random, op)
 	}
 	return random, nil

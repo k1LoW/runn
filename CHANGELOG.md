@@ -1,3 +1,12 @@
+## [v1.12.1](https://github.com/k1LoW/runn/compare/v1.12.0...v1.12.1) - 2027-01-02
+
+### Dependency Updates ⬆️
+- chore(deps): bump Songmu/tagpr from 1.22.0 to 1.22.1 in the dependencies group by @dependabot[bot] in https://github.com/k1LoW/runn/pull/1564
+- chore(deps): bump the dependencies group across 1 directory with 12 updates by @dependabot[bot] in https://github.com/k1LoW/runn/pull/1568
+### Other Changes
+- chore: bump go directive to 1.26.12 by @k1LoW in https://github.com/k1LoW/runn/pull/1569
+- test: widen the run window of TestLoadt to 500ms by @k1LoW in https://github.com/k1LoW/runn/pull/1571
+
 ## [v1.12.0](https://github.com/k1LoW/runn/compare/v1.11.2...v1.12.0) - 2026-12-15
 
 ### Fix bug 🐛

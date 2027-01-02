@@ -986,6 +986,33 @@ func TestShard(t *testing.T) {
 	}
 }
 
+func TestRandom(t *testing.T) {
+	tests := []struct {
+		name  string
+		paths []string
+	}{
+		{"the same runbook is run multiple times", []string{"testdata/book/runn_0_success.yml"}},
+		// needs_2.yml needs needs_1.yml, which must not run again when it is picked too.
+		{"a picked runbook that another one needs", []string{"testdata/book/needs_1.yml", "testdata/book/needs_2.yml"}},
+	}
+	const want = 30 // Picking only needs_2.yml 30 times is practically impossible.
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pathp := strings.Join(tt.paths, string(filepath.ListSeparator))
+			ops, err := Load(pathp, RunRandom(want), Stdout(io.Discard), Stderr(io.Discard))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ops.RunN(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := ops.Result().Total.Load(); got != want {
+				t.Errorf("got %v\nwant %v", got, want)
+			}
+		})
+	}
+}
+
 func TestVars(t *testing.T) {
 	tests := []struct {
 		opts    []Option

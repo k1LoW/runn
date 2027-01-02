@@ -35,7 +35,10 @@ func TestLoadt(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			s, err := setting.New(tt.concarent, 0, 100*time.Microsecond, 100*time.Millisecond)
+			// A run is counted only if it finishes after the warm-up goroutine wakes, so a window
+			// of a few microseconds fails whenever that wake-up is late. http_sleep.yml still
+			// outlasts this window, so runs in flight at the deadline are still covered.
+			s, err := setting.New(tt.concarent, 0, 500*time.Millisecond, 100*time.Millisecond)
 			if err != nil {
 				t.Error(err)
 			}
